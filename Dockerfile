@@ -4,7 +4,8 @@ WORKDIR /app
 COPY . .
 ENV CGO_ENABLED=0
 RUN go mod download
-RUN go build -v -o ./output/ppnode -trimpath -ldflags "-s -w -buildid="
+ARG VERSION=TempVersion
+RUN go build -v -o ./output/ppnode -trimpath -ldflags "-X 'github.com/perfect-panel/ppanel-node/cmd.version=$VERSION' -s -w -buildid="
 
 # Release
 FROM  alpine
