@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	serverv1 "github.com/perfect-panel/ppanel-node/api/server/v1"
 	"github.com/perfect-panel/ppanel-node/conf"
-	"google.golang.org/protobuf/proto"
 )
 
 func readRequestBody(t *testing.T, request *http.Request) []byte {
@@ -174,5 +176,112 @@ func TestNodeClientUsesProtobuf(t *testing.T) {
 	}
 	if err := client.ReportNodeStatus(&NodeStatus{CPU: 0.5, Mem: 0.6, Disk: 0.7}); err != nil {
 		t.Fatalf("ReportNodeStatus() error = %v", err)
+	}
+}
+
+func TestListenerConfigNegotiationAndRollback(t *testing.T) {
+	const id = "6681a48f-6d42-4b71-93bf-1d2637db9874"
+	var current atomic.Int64
+	current.Store(3)
+	var revisionProof atomic.Value
+	revisionProof.Store("")
+	var confirm atomic.Bool
+	confirm.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-PPanel-Capabilities") != listenerCapability {
+			t.Error("missing capability")
+		}
+		if confirm.Load() {
+			w.Header().Set("X-PPanel-Capabilities", listenerCapability)
+		}
+		w.Header().Set("X-PPanel-Listener-Rollback", revisionProof.Load().(string))
+		entry := &serverv1.ServerProtocol{Type: "vless", Port: 443, Enable: true}
+		if current.Load() > 0 {
+			entry.ListenerId = id
+			entry.CertificateSlot = id
+		}
+		writeProtobuf(t, w, &serverv1.QueryServerProtocolConfigResponse{Code: 200, Data: &serverv1.QueryServerProtocolConfigData{ListenerRevision: current.Load(), Protocols: []*serverv1.ServerProtocol{entry}}})
+	}))
+	defer server.Close()
+	c := NewServerClient(&conf.ServerApiConfig{ApiHost: server.URL, ServerId: 7})
+	first, err := GetServerConfig(t.Context(), c)
+	if err != nil || first == nil || first.Data.ListenerRevision != 3 || (*first.Data.Protocols)[0].ListenerID != id {
+		t.Fatalf("first config: %+v %v", first, err)
+	}
+	current.Store(2)
+	if _, err := GetServerConfig(t.Context(), c); err == nil {
+		t.Fatal("accepted stale instance configuration")
+	}
+	current.Store(0)
+	for _, tc := range []struct {
+		proof   string
+		confirm bool
+	}{{"3", true}, {"9223372036854775808", true}, {"invalid", true}, {"4", false}} {
+		revisionProof.Store(tc.proof)
+		confirm.Store(tc.confirm)
+		if _, err := GetServerConfig(t.Context(), c); err == nil {
+			t.Fatal("accepted unconfirmed rollback")
+		}
+	}
+	confirm.Store(true)
+	got, err := GetServerConfig(t.Context(), c)
+	if err != nil || got == nil || got.RollbackRevision != 4 || got.Data.ListenerRevision != 0 {
+		t.Fatal("explicit rollback", got, err)
+	}
+}
+
+func TestTrafficErrorDoesNotLogQuerySecret(t *testing.T) {
+	const id = "6681a48f-6d42-4b71-93bf-1d2637db9874"
+	const secret = "secret-not-for-logs"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = c.Close()
+	}))
+	defer server.Close()
+	c, err := NewNodeClient(&conf.NodeApiConfig{APIHost: server.URL, NodeID: 7, NodeType: "vless", SecretKey: secret, ListenerID: id, ListenerRevision: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protobuf := range []bool{false, true} {
+		c.UseProtobuf = protobuf
+		err = c.ReportTrafficBatch(t.Context(), "lost", []UserTraffic{{UID: 1, Upload: 5}})
+		if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "secret_key") {
+			t.Fatalf("transport error missing or disclosed credentials (protobuf=%t)", protobuf)
+		}
+	}
+}
+
+func TestListenerReceiptRequiresExplicitSuccess(t *testing.T) {
+	const id = "6681a48f-6d42-4b71-93bf-1d2637db9874"
+	var code atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Idempotency-Key", "batch")
+		if r.Header.Get("Accept") == protobufContentType {
+			writeProtobuf(t, w, &serverv1.Result{Code: uint32(code.Load())})
+		} else if code.Load() == 200 {
+			_, _ = w.Write([]byte(`{"code":200}`))
+		} else {
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+	c, err := NewNodeClient(&conf.NodeApiConfig{APIHost: server.URL, NodeID: 7, NodeType: "vless", ListenerID: id, ListenerRevision: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protobuf := range []bool{false, true} {
+		c.UseProtobuf = protobuf
+		code.Store(0)
+		if err := c.ReportTrafficBatch(t.Context(), "batch", nil); err == nil {
+			t.Fatal("empty success envelope accepted", protobuf)
+		}
+		code.Store(200)
+		if err := c.ReportTrafficBatch(t.Context(), "batch", nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

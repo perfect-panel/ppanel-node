@@ -86,7 +86,8 @@ func (c *Controller) userListMonitor(ctx context.Context) (err error) {
 	if len(deleted) > 0 {
 		c.collectTraffic(0)
 		// have deleted users
-		err = c.server.DelUsers(deleted, c.tag, c.info)
+		tail, err := c.server.DelUsersAndCollect(deleted, c.tag)
+		c.traffic.add(c.apiClient, tail)
 		if err != nil {
 			logx.Node(c.tag).WithError(err).Error("删除用户失败")
 			return nil
@@ -137,20 +138,21 @@ func (c *Controller) reportOnline(ctx context.Context) error {
 	return nil
 }
 
-func (c *Controller) reportStatus(ctx context.Context) (err error) {
+func reportMachineStatus(ctx context.Context, client *panel.NodeClient, pins map[string]string) error {
 	CPU, Mem, Disk, Uptime, err := serverstatus.GetSystemInfo()
 	if err != nil {
-		logx.Node(c.tag).WithError(err).Error("获取系统信息失败")
+		logx.Component("node").WithError(err).Error("获取系统信息失败")
 	}
-	err = c.apiClient.ReportNodeStatusContext(ctx,
-		&panel.NodeStatus{
+	err = client.ReportNodeStatusContext(ctx,
+		&panel.NodeStatus{ListenerCertificates: pins,
 			CPU:    CPU,
 			Mem:    Mem,
 			Disk:   Disk,
 			Uptime: Uptime,
 		})
 	if err != nil {
-		logx.Node(c.tag).WithError(err).Error("上报节点状态失败")
+		logx.Component("node").WithError(err).Error("上报节点状态失败")
+		return err
 	}
 
 	return nil

@@ -1,6 +1,9 @@
 package node
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/perfect-panel/ppanel-node/api/panel"
@@ -27,5 +30,37 @@ func TestNewSkipsUnsupportedProtocols(t *testing.T) {
 	}
 	if got := node.controllers[0].info.ACMECADirURL; got != "https://acme.example.test/directory" {
 		t.Fatalf("ACMECADirURL = %q, want configured ACME directory", got)
+	}
+}
+
+func TestEmptyListenerSetStillReportsMachineStatus(t *testing.T) {
+	heartbeats := make(chan panel.ServerPushStatusRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/server/7/status" || r.URL.Query().Get("protocol") != "" {
+			t.Errorf("unexpected heartbeat destination %s", r.URL.Path)
+		}
+		var status panel.ServerPushStatusRequest
+		if err := json.NewDecoder(r.Body).Decode(&status); err != nil {
+			t.Error(err)
+		}
+		heartbeats <- status
+		_, _ = w.Write([]byte(`{"code":200}`))
+	}))
+	defer server.Close()
+	ps := []panel.Protocol{}
+	n, err := New(nil, &conf.Conf{ApiConfig: conf.ServerApiConfig{ApiHost: server.URL, ServerId: 7}}, &panel.ServerConfigResponse{Data: &panel.Data{ListenerRevision: 42, Protocols: &ps}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = n.report(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case h := <-heartbeats:
+		if h.ListenerRevision != 42 || len(h.ListenerCertificates) != 0 {
+			t.Fatal("wrong generation heartbeat", h)
+		}
+	default:
+		t.Fatal("no machine heartbeat")
 	}
 }

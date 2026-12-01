@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/perfect-panel/ppanel-node/api/panel"
@@ -150,8 +149,8 @@ func applyTLSSettings(nodeInfo *panel.NodeInfo, in *coreConf.InboundDetourConfig
 		CurvePreferences: &curvePreferences,
 		Certs: []*coreConf.TLSCertConfig{
 			{
-				CertFile: filepath.Join("/etc/PPanel-node/", nodeInfo.Type+strconv.Itoa(nodeInfo.Id)+".cer"),
-				KeyFile:  filepath.Join("/etc/PPanel-node/", nodeInfo.Type+strconv.Itoa(nodeInfo.Id)+".key"),
+				CertFile: filepath.Join("/etc/PPanel-node/", nodeInfo.CertificateBase()+".cer"),
+				KeyFile:  filepath.Join("/etc/PPanel-node/", nodeInfo.CertificateBase()+".key"),
 			},
 		},
 	}

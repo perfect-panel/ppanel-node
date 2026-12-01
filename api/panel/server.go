@@ -6,19 +6,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
+
+	"google.golang.org/protobuf/proto"
 
 	serverv1 "github.com/perfect-panel/ppanel-node/api/server/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 type ServerConfigResponse struct {
-	Code        int    `json:"code"`
-	Msg         string `json:"msg"`
-	Data        *Data  `json:"data"`
-	UseProtobuf bool   `json:"-"`
+	RollbackRevision int64  `json:"-"`
+	Code             int    `json:"code"`
+	Msg              string `json:"msg"`
+	Data             *Data  `json:"data"`
+	UseProtobuf      bool   `json:"-"`
 }
 
 type Data struct {
+	ListenerRevision       int64       `json:"listener_revision,omitempty"`
 	TrafficReportThreshold int         `json:"traffic_report_threshold"`
 	PushInterval           int         `json:"push_interval"`
 	PullInterval           int         `json:"pull_interval"`
@@ -70,6 +74,8 @@ type Outbound struct {
 }
 
 type Protocol struct {
+	ListenerID              string   `json:"listener_id,omitempty"`
+	CertificateSlot         string   `json:"certificate_slot,omitempty"`
 	Type                    string   `json:"type"`
 	Version                 int      `json:"version"`
 	Mode                    string   `json:"mode"`
@@ -132,14 +138,14 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 	client := c.Client
 	path := fmt.Sprintf("/v2/server/%d", c.ServerId)
 	request := client.R().
-		SetContext(ctx).
+		SetContext(ctx).SetHeader("X-PPanel-Capabilities", listenerCapability).
 		SetHeader("If-None-Match", c.ServerConfigEtag)
 	setProtobufResponseAccept(request)
 	r, err := request.Get(path)
 
 	// 优先检查错误,避免处理无效响应
 	if err != nil {
-		return nil, fmt.Errorf("访问 %s 失败: %v", client.BaseURL+path, err.Error())
+		return nil, fmt.Errorf("访问 %s 失败: %v", client.BaseURL+path, safeTransportError(err))
 	}
 
 	if err := checkHTTPResponse(r, client.BaseURL+path); err != nil {
@@ -151,6 +157,10 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 			r.RawBody().Close()
 		}
 	}()
+	capability := r.Header().Get("X-PPanel-Capabilities")
+	if r.StatusCode() == 304 && c.lastRevision > 0 && capability != listenerCapability {
+		return nil, fmt.Errorf("listener capability missing on conditional response")
+	}
 	if r.StatusCode() == 304 {
 		return nil, nil
 	}
@@ -166,8 +176,7 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 	} else if err := json.Unmarshal(body, resp); err != nil {
 		return nil, fmt.Errorf("解码响应体失败: %s", err)
 	}
-	c.UseProtobuf = isProtobufResponse(r)
-	resp.UseProtobuf = c.UseProtobuf
+	resp.UseProtobuf = isProtobufResponse(r)
 	if err := checkPanelEnvelope(resp.Code, resp.Msg, client.BaseURL+path); err != nil {
 		return nil, err
 	}
@@ -177,6 +186,19 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 	if resp.Data.Protocols == nil {
 		return nil, fmt.Errorf("协议配置为空")
 	}
+	if capability == listenerCapability {
+		if revision, err := strconv.ParseInt(r.Header().Get("X-PPanel-Listener-Rollback"), 10, 64); err == nil && revision > 0 {
+			resp.RollbackRevision = revision
+		}
+	}
+	if err := resp.ValidateTransition(c.lastRevision); err != nil {
+		return nil, err
+	}
+	if err := validateListeners(resp.Data, capability); err != nil {
+		return nil, err
+	}
+	c.lastRevision = resp.Data.ListenerRevision
+	c.UseProtobuf = resp.UseProtobuf
 	if etag := r.Header().Get("ETag"); etag != "" {
 		c.ServerConfigEtag = etag
 	}

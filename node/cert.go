@@ -16,7 +16,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +26,7 @@ import (
 const certificateDirectory = "/etc/PPanel-node"
 
 func certificatePaths(info *panel.NodeInfo) (string, string) {
-	base := info.Type + strconv.Itoa(info.Id)
+	base := info.CertificateBase()
 	return filepath.Join(certificateDirectory, base+".cer"), filepath.Join(certificateDirectory, base+".key")
 }
 

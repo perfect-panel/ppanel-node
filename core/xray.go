@@ -6,13 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/perfect-panel/ppanel-node/api/panel"
-	"github.com/perfect-panel/ppanel-node/common/logx"
-	"github.com/perfect-panel/ppanel-node/common/task"
-	"github.com/perfect-panel/ppanel-node/conf"
-	"github.com/perfect-panel/ppanel-node/core/app/dispatcher"
-	_ "github.com/perfect-panel/ppanel-node/core/distro/all"
-	"github.com/perfect-panel/ppanel-node/limiter"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/serial"
@@ -22,6 +15,14 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	coreConf "github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/perfect-panel/ppanel-node/api/panel"
+	"github.com/perfect-panel/ppanel-node/common/logx"
+	"github.com/perfect-panel/ppanel-node/common/task"
+	"github.com/perfect-panel/ppanel-node/conf"
+	"github.com/perfect-panel/ppanel-node/core/app/dispatcher"
+	_ "github.com/perfect-panel/ppanel-node/core/distro/all"
+	"github.com/perfect-panel/ppanel-node/limiter"
 )
 
 type AddUsersParams struct {
@@ -77,6 +78,7 @@ func (v *XrayCore) Start(serverconfig *panel.ServerConfigResponse) error {
 	v.ohm = v.Server.GetFeature(outbound.ManagerType()).(outbound.Manager)
 	v.dispatcher = v.Server.GetFeature(routing.DispatcherType()).(*dispatcher.DefaultDispatcher)
 	v.dispatcher.LimiterManager = v.LimiterManager
+	v.dispatcher.ListenerUserCounter = v.users.listenerUserCounter
 	v.startTasks(serverconfig)
 	return nil
 }
@@ -178,7 +180,10 @@ func (c *XrayCore) startTasks(serverconfig *panel.ServerConfigResponse) {
 }
 
 func (c *XrayCore) ServerConfigMonitor(ctx context.Context) (err error) {
-	newServerConfig, err := panel.GetServerConfig(ctx, c.Client)
+	// Compare with the applied generation. A failed candidate must be retried
+	// on the next poll even if its server ETag has not changed.
+	probe := *c.Client
+	newServerConfig, err := panel.GetServerConfig(ctx, &probe)
 	if err != nil {
 		logx.Component("xray").WithError(err).Error("获取服务端配置失败")
 		return nil

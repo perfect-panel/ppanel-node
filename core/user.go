@@ -7,11 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/perfect-panel/ppanel-node/api/panel"
-	"github.com/perfect-panel/ppanel-node/common/counter"
-	"github.com/perfect-panel/ppanel-node/common/format"
-	"github.com/perfect-panel/ppanel-node/core/app/dispatcher"
-	"github.com/perfect-panel/ppanel-node/core/protocol/nowhere"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
@@ -23,6 +18,12 @@ import (
 	"github.com/xtls/xray-core/proxy/trojan"
 	"github.com/xtls/xray-core/proxy/tuic"
 	"github.com/xtls/xray-core/proxy/vless"
+
+	"github.com/perfect-panel/ppanel-node/api/panel"
+	"github.com/perfect-panel/ppanel-node/common/counter"
+	"github.com/perfect-panel/ppanel-node/common/format"
+	"github.com/perfect-panel/ppanel-node/core/app/dispatcher"
+	"github.com/perfect-panel/ppanel-node/core/protocol/nowhere"
 )
 
 func (v *XrayCore) GetUserManager(tag string) (proxy.UserManager, error) {
@@ -44,9 +45,16 @@ func (v *XrayCore) GetUserManager(tag string) (proxy.UserManager, error) {
 }
 
 func (vc *XrayCore) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) error {
+	_, err := vc.DelUsersAndCollect(users, tag)
+	return err
+}
+
+// DelUsersAndCollect returns the last deltas of the revoked users, including
+// users already removed before a later removal in the same call fails.
+func (vc *XrayCore) DelUsersAndCollect(users []panel.UserInfo, tag string) (tail []panel.UserTraffic, err error) {
 	userManager, err := vc.GetUserManager(tag)
 	if err != nil {
-		return fmt.Errorf("get user manager error: %s", err)
+		return nil, fmt.Errorf("get user manager error: %s", err)
 	}
 	var user string
 	vc.users.mapLock.Lock()
@@ -63,7 +71,7 @@ func (vc *XrayCore) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeIn
 		err = batch.RemoveUsers(ctx, emails)
 		cancel()
 		if err != nil {
-			return err
+			return tail, err
 		}
 	}
 	for i := range users {
@@ -73,13 +81,16 @@ func (vc *XrayCore) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeIn
 			err = userManager.RemoveUser(ctx, user)
 			cancel()
 			if err != nil {
-				return err
+				return tail, err
 			}
 		}
 		delete(vc.users.uidMap, user)
 		if v, ok := vc.dispatcher.Counter.Load(tag); ok {
 			tc := v.(*counter.TrafficCounter)
-			tc.Delete(user)
+			up, down := tc.RetireUser(user)
+			if up > 0 || down > 0 {
+				tail = append(tail, panel.UserTraffic{UID: users[i].Id, Upload: up, Download: down})
+			}
 		}
 		if v, ok := vc.dispatcher.LinkManagers.Load(user); ok {
 			lm := v.(*dispatcher.LinkManager)
@@ -87,7 +98,30 @@ func (vc *XrayCore) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeIn
 			vc.dispatcher.LinkManagers.Delete(user)
 		}
 	}
-	return nil
+	return tail, nil
+}
+
+// Allocate a counter on the first flow only. Look up the UID and register the
+// storage while removal is excluded, so a late dispatch cannot recreate it.
+func (m *UserMap) listenerUserCounter(c *counter.TrafficCounter, email string) *counter.TrafficStorage {
+	m.mapLock.RLock()
+	defer m.mapLock.RUnlock()
+	if m.uidMap[email] <= 0 {
+		return counter.UnregisteredStorage()
+	}
+	return c.GetCounter(email)
+}
+
+// ResumeListenerAccounting precedes AddNodeConfig. Rollback reopens the same
+// counter after the outgoing generation's last snapshot has been handed off.
+func (vc *XrayCore) ResumeListenerAccounting(tag string) {
+	t, _ := vc.dispatcher.Counter.LoadOrStore(tag, counter.NewListenerCounter())
+	t.(*counter.TrafficCounter).Resume()
+}
+func (vc *XrayCore) StopListenerAccounting(tag string) {
+	if t, ok := vc.dispatcher.Counter.Load(tag); ok {
+		t.(*counter.TrafficCounter).Stop()
+	}
 }
 
 func (vc *XrayCore) GetUserTrafficSlice(tag string, mintraffic int) ([]panel.UserTraffic, error) {

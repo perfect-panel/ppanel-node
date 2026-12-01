@@ -163,6 +163,9 @@ func reload(config string, nodes **node.Node, xcore **core.XrayCore, logHandle *
 		return logHandle, err
 	}
 
+	if err := serverconfig.ValidateTransition((*nodes).ListenerRevision()); err != nil {
+		return logHandle, err
+	}
 	newCore := core.New(newConf, p)
 	// Reattach reload channel
 	newCore.ReloadCh = oldReloadCh

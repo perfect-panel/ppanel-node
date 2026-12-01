@@ -90,7 +90,7 @@ func serverConfigResponseFromProtobuf(message *serverv1.QueryServerProtocolConfi
 			continue
 		}
 		protocols = append(protocols, Protocol{
-			Type: item.Type, Port: int(item.Port), Enable: item.Enable, Security: item.Security,
+			ListenerID: item.ListenerId, CertificateSlot: item.CertificateSlot, Type: item.Type, Port: int(item.Port), Enable: item.Enable, Security: item.Security,
 			Version: int(item.Version), Mode: item.Mode, Network: item.Network, ALPN: append([]string(nil), item.Alpn...),
 			SNI: item.Sni, AllowInsecure: item.AllowInsecure, Fingerprint: item.Fingerprint,
 			RealityServerAddr: item.RealityServerAddr, RealityServerPort: int(item.RealityServerPort),
@@ -113,7 +113,7 @@ func serverConfigResponseFromProtobuf(message *serverv1.QueryServerProtocolConfi
 		})
 	}
 
-	response.Data = &Data{
+	response.Data = &Data{ListenerRevision: message.Data.ListenerRevision,
 		TrafficReportThreshold: int(message.Data.TrafficReportThreshold),
 		PushInterval:           int(message.Data.PushInterval),
 		PullInterval:           int(message.Data.PullInterval),

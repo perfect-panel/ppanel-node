@@ -18,9 +18,19 @@ func ValidateServerConfig(serverconfig *panel.ServerConfigResponse) error {
 	if serverconfig.Data.Protocols == nil {
 		return fmt.Errorf("protocol config is nil")
 	}
+	claimed := make(map[string]string)
 	for i, protocol := range *serverconfig.Data.Protocols {
 		if !panel.IsSupportedProtocol(protocol.Type) {
 			continue
+		}
+		if serverconfig.Data.ListenerRevision > 0 && protocol.Enable {
+			for _, network := range inboundNetworks(protocol) {
+				socket := fmt.Sprintf("%s/%d", network, protocol.Port)
+				if other, ok := claimed[socket]; ok {
+					return fmt.Errorf("Xray inbounds %s and %s both bind %s; use distinct ports or a shared-ingress node", other, protocol.ListenerID, socket)
+				}
+				claimed[socket] = protocol.ListenerID
+			}
 		}
 		if err := validateProtocol(protocol); err != nil {
 			return fmt.Errorf("protocol[%d] %s config invalid: %w", i, protocol.Type, err)
@@ -139,4 +149,24 @@ func validateVlessEncryption(protocol panel.Protocol) error {
 		return fmt.Errorf("encryption_private_key is required")
 	}
 	return nil
+}
+
+func inboundNetworks(p panel.Protocol) []string {
+	switch p.Type {
+	case "tuic", "hysteria", "hysteria2":
+		return []string{"udp"}
+	case "nowhere":
+		switch strings.ToLower(strings.TrimSpace(p.Network)) {
+		case "udp", "quic":
+			return []string{"udp"}
+		case "tcp":
+			return []string{"tcp"}
+		}
+		return []string{"tcp", "udp"}
+	case "shadowsocks":
+		if p.Obfs != "http" || p.ObfsHost == "" && p.ObfsPath == "" {
+			return []string{"tcp", "udp"}
+		}
+	}
+	return []string{"tcp"}
 }

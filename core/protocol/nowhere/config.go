@@ -92,7 +92,7 @@ func Build(info *panel.NodeInfo, tag string) (*xray.InboundHandlerConfig, error)
 		return nil, err
 	}
 	network, _ := parseNetwork(p.Network)
-	base := filepath.Join("/etc/PPanel-node", "nowhere"+strconv.Itoa(info.Id))
+	base := filepath.Join("/etc/PPanel-node", info.CertificateBase())
 	cfg := &Config{Listen: net.JoinHostPort("0.0.0.0", strconv.Itoa(p.Port)), Network: network, CertificateFile: base + ".cer", KeyFile: base + ".key", Morph: p.Obfs != "none", Alpn: ALPN}
 	if _, err := loadTLS(cfg); err != nil {
 		return nil, err

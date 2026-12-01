@@ -170,3 +170,19 @@ func TestValidateServerConfigRejectsRemovedShadowsocksCipher(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentVLESSListeners(t *testing.T) {
+	a := panel.Protocol{ListenerID: "6681a48f-6d42-4b71-93bf-1d2637db9874", Enable: true, Type: "vless", Transport: "tcp", Port: 443}
+	b := a
+	b.Port = 8443
+	b.ListenerID = "d6c98765-a28b-4708-8d40-d86a1c40d916"
+	ps := []panel.Protocol{a, b}
+	cfg := &panel.ServerConfigResponse{Data: &panel.Data{ListenerRevision: 1, Protocols: &ps}}
+	if err := ValidateServerConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ps[1].Port = 443
+	if err := ValidateServerConfig(cfg); err == nil {
+		t.Fatal("ambiguous Xray bind accepted")
+	}
+}

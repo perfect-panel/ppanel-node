@@ -7,25 +7,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/perfect-panel/ppanel-node/common/trafficoutbox"
+
 	"github.com/go-resty/resty/v2"
+
 	"github.com/perfect-panel/ppanel-node/common/logx"
 	"github.com/perfect-panel/ppanel-node/conf"
 )
 
 const CertificateSHA256Header = "X-Node-Certificate-SHA256"
+const listenerCapability = "listener-id-v1"
 
 type NodeClient struct {
-	Client      *resty.Client
-	APIHost     string
-	SecretKey   string
-	NodeType    string
-	NodeId      int
-	UseProtobuf bool
-	userEtag    string
-	UserList    *UserListBody
+	Outbox           *trafficoutbox.Box[UserTraffic]
+	ListenerID       string
+	ListenerRevision int64
+	Client           *resty.Client
+	APIHost          string
+	SecretKey        string
+	NodeType         string
+	NodeId           int
+	UseProtobuf      bool
+	userEtag         string
+	UserList         *UserListBody
 }
 
 type ServerClient struct {
+	lastRevision     int64
 	Client           *resty.Client
 	APIHost          string
 	SecretKey        string
@@ -45,7 +53,7 @@ func NewNodeClient(c *conf.NodeApiConfig) (*NodeClient, error) {
 	}
 	client.OnError(func(req *resty.Request, err error) {
 		if v, ok := errors.AsType[*resty.ResponseError](err); ok {
-			logx.Component("panel").WithError(v.Err).Error("面板请求失败")
+			logx.Component("panel").WithError(safeTransportError(v.Err)).Error("面板请求失败")
 		}
 	})
 	client.SetBaseURL(c.APIHost)
@@ -54,6 +62,12 @@ func NewNodeClient(c *conf.NodeApiConfig) (*NodeClient, error) {
 	if !IsSupportedProtocol(c.NodeType) {
 		return nil, fmt.Errorf("unsupported Node type: %s", c.NodeType)
 	}
+	if c.ListenerID != "" || c.ListenerRevision != 0 {
+		if c.ListenerRevision <= 0 || !validListenerID(c.ListenerID) {
+			return nil, errors.New("invalid listener identity or revision")
+		}
+		client.SetHeader("X-PPanel-Listener-Revision", strconv.FormatInt(c.ListenerRevision, 10))
+	}
 	// set params
 	client.SetQueryParams(map[string]string{
 		"protocol":   c.NodeType,
@@ -61,13 +75,15 @@ func NewNodeClient(c *conf.NodeApiConfig) (*NodeClient, error) {
 		"secret_key": c.SecretKey,
 	})
 	return &NodeClient{
-		Client:      client,
-		SecretKey:   c.SecretKey,
-		APIHost:     c.APIHost,
-		NodeType:    c.NodeType,
-		NodeId:      c.NodeID,
-		UseProtobuf: c.UseProtobuf,
-		UserList:    &UserListBody{},
+		Client:           client,
+		SecretKey:        c.SecretKey,
+		APIHost:          c.APIHost,
+		NodeType:         c.NodeType,
+		ListenerID:       c.ListenerID,
+		ListenerRevision: c.ListenerRevision,
+		NodeId:           c.NodeID,
+		UseProtobuf:      c.UseProtobuf,
+		UserList:         &UserListBody{},
 	}, nil
 }
 
@@ -96,7 +112,7 @@ func NewServerClient(c *conf.ServerApiConfig) *ServerClient {
 	}
 	client.OnError(func(req *resty.Request, err error) {
 		if v, ok := errors.AsType[*resty.ResponseError](err); ok {
-			logx.Component("panel").WithError(v.Err).Error("面板请求失败")
+			logx.Component("panel").WithError(safeTransportError(v.Err)).Error("面板请求失败")
 		}
 	})
 	client.SetBaseURL(c.ApiHost)
@@ -121,4 +137,11 @@ func IsSupportedProtocol(protocol string) bool {
 	default:
 		return false
 	}
+}
+
+// NewListenerStatusClient reports one machine sample per interval, even
+// when none of the published listener configurations can run on this node.
+func NewListenerStatusClient(cfg *conf.ServerApiConfig, rev int64, protobuf bool) *NodeClient {
+	server := NewServerClient(cfg)
+	return &NodeClient{Client: server.Client, APIHost: cfg.ApiHost, NodeId: cfg.ServerId, UseProtobuf: protobuf, ListenerRevision: rev}
 }

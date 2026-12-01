@@ -6,19 +6,20 @@ import (
 	"fmt"
 	"time"
 
-	serverv1 "github.com/perfect-panel/ppanel-node/api/server/v1"
 	"google.golang.org/protobuf/proto"
+
+	serverv1 "github.com/perfect-panel/ppanel-node/api/server/v1"
 )
 
 func (c *NodeClient) GetUserAlive(ctx context.Context) (map[int]int, error) {
-	const path = "/v1/server/alivelist"
+	path := c.endpoint("/v1/server/alivelist")
 	req := c.Client.R().SetContext(ctx)
 	if c.UseProtobuf {
 		setProtobufResponseAccept(req)
 	}
 	r, err := req.Get(path)
 	if err != nil {
-		return nil, fmt.Errorf("get online devices: %w", err)
+		return nil, fmt.Errorf("get online devices: %w", safeTransportError(err))
 	}
 	if err := checkPanelResponse(r, c.APIHost+path); err != nil {
 		return nil, err
@@ -66,7 +67,7 @@ func (c *NodeClient) GetUserAlive(ctx context.Context) (map[int]int, error) {
 // ClaimDevice atomically reserves a global subscription/IP slot. HTTP or
 // decoding failures are errors, never implicit permission to admit a device.
 func (c *NodeClient) ClaimDevice(ctx context.Context, id int, ip string) (bool, time.Duration, error) {
-	const path = "/v1/server/device"
+	path := c.endpoint("/v1/server/device")
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req := c.Client.R().SetContext(ctx)
@@ -79,7 +80,7 @@ func (c *NodeClient) ClaimDevice(ctx context.Context, id int, ip string) (bool, 
 	}
 	r, err := req.Post(path)
 	if err != nil {
-		return false, 0, fmt.Errorf("claim device: %w", err)
+		return false, 0, fmt.Errorf("claim device: %w", safeTransportError(err))
 	}
 	if err := checkPanelResponse(r, c.APIHost+path); err != nil {
 		return false, 0, withRetryAfter(err, r.Header().Get("Retry-After"), time.Now())
