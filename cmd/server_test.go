@@ -66,7 +66,9 @@ func TestReloadPreservesServiceAndRollsBackWithoutPanel(t *testing.T) {
 	reloadCh := make(chan struct{}, 1)
 	xcore.ReloadCh = reloadCh
 	initial := configForPort()
-	if err := xcore.Start(initial); err != nil {
+	monitorConfig := configForPort()
+	monitorConfig.Data.PullInterval = 1
+	if err := xcore.Start(monitorConfig); err != nil {
 		t.Fatal(err)
 	}
 	nodes, err := node.New(xcore, cfg, initial)
@@ -121,6 +123,17 @@ func TestReloadPreservesServiceAndRollsBackWithoutPanel(t *testing.T) {
 		t.Fatal("failed switch lost old instance")
 	}
 	assertAvailable()
+
+	// A failed candidate must leave the old config poller running as well.
+	select {
+	case <-reloadCh:
+	default:
+	}
+	select {
+	case <-reloadCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("failed reload stopped the previous generation's config polling")
+	}
 
 	failUsers.Store(false)
 	failAfterFetch.Store(false)

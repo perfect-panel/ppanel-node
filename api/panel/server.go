@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 
 	"google.golang.org/protobuf/proto"
@@ -135,11 +136,24 @@ type Protocol struct {
 }
 
 func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigResponse, error) {
+	return c.fetchConfig(ctx, false)
+}
+
+// ConfigChanged checks the applied representation without accepting an
+// unstarted generation. A failed reload must be offered again on the next poll.
+func (c *ServerClient) ConfigChanged(ctx context.Context) (bool, error) {
+	resp, err := c.fetchConfig(ctx, true)
+	return resp != nil, err
+}
+
+func (c *ServerClient) fetchConfig(ctx context.Context, probe bool) (*ServerConfigResponse, error) {
 	client := c.Client
 	path := fmt.Sprintf("/v2/server/%d", c.ServerId)
 	request := client.R().
-		SetContext(ctx).SetHeader("X-PPanel-Capabilities", listenerCapability).
-		SetHeader("If-None-Match", c.ServerConfigEtag)
+		SetContext(ctx).SetHeader("X-PPanel-Capabilities", listenerCapability)
+	if c.ServerConfigEtag != "" {
+		request.SetHeader("If-None-Match", c.ServerConfigEtag)
+	}
 	setProtobufResponseAccept(request)
 	r, err := request.Get(path)
 
@@ -158,10 +172,29 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 		}
 	}()
 	capability := r.Header().Get("X-PPanel-Capabilities")
-	if r.StatusCode() == 304 && c.lastRevision > 0 && capability != listenerCapability {
-		return nil, fmt.Errorf("listener capability missing on conditional response")
+	var rollback int64
+	if raw := r.Header().Get("X-PPanel-Listener-Rollback"); capability == listenerCapability && raw != "" {
+		rollback, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || rollback <= 0 {
+			return nil, fmt.Errorf("invalid listener rollback revision %q", raw)
+		}
 	}
-	if r.StatusCode() == 304 {
+	previous := c.generation
+	if r.StatusCode() == http.StatusNotModified {
+		if c.ServerConfigEtag == "" || c.responseBodyHash == "" {
+			return nil, fmt.Errorf("conditional response without a cached server configuration")
+		}
+		if previous.active > 0 && capability != listenerCapability {
+			return nil, fmt.Errorf("listener capability missing on conditional response")
+		}
+		if rollback != previous.rollback {
+			// Only the header changed. Remember its revision without restarting listeners.
+			next := listenerGeneration{active: previous.active, rollback: rollback}
+			if err := next.validateAfter(previous); err != nil {
+				return nil, err
+			}
+			c.generation = next
+		}
 		return nil, nil
 	}
 
@@ -186,28 +219,26 @@ func GetServerConfig(ctx context.Context, c *ServerClient) (*ServerConfigRespons
 	if resp.Data.Protocols == nil {
 		return nil, fmt.Errorf("协议配置为空")
 	}
-	if capability == listenerCapability {
-		if revision, err := strconv.ParseInt(r.Header().Get("X-PPanel-Listener-Rollback"), 10, 64); err == nil && revision > 0 {
-			resp.RollbackRevision = revision
-		}
-	}
-	if err := resp.ValidateTransition(c.lastRevision); err != nil {
+	resp.RollbackRevision = rollback
+	next := listenerGeneration{active: resp.Data.ListenerRevision, rollback: rollback}
+	if err := next.validateAfter(previous); err != nil {
 		return nil, err
 	}
 	if err := validateListeners(resp.Data, capability); err != nil {
 		return nil, err
 	}
-	c.lastRevision = resp.Data.ListenerRevision
-	c.UseProtobuf = resp.UseProtobuf
-	if etag := r.Header().Get("ETag"); etag != "" {
-		c.ServerConfigEtag = etag
-	}
-
 	hash := sha256.Sum256(body)
 	newBodyHash := hex.EncodeToString(hash[:])
-	if c.responseBodyHash == newBodyHash {
+	changed := c.responseBodyHash != newBodyHash || c.UseProtobuf != resp.UseProtobuf
+	if changed && probe {
+		return resp, nil
+	}
+	c.UseProtobuf = resp.UseProtobuf
+	c.ServerConfigEtag = r.Header().Get("ETag")
+	c.responseBodyHash = newBodyHash
+	c.generation = next
+	if !changed {
 		return nil, nil
 	}
-	c.responseBodyHash = newBodyHash
 	return resp, nil
 }

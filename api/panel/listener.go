@@ -17,17 +17,31 @@ func validListenerID(value string) bool {
 	return err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && id.String() == value
 }
 
-// ValidateTransition preserves the last applied contract while polling and
-// when a candidate bootstrap client has no cached configuration of its own.
-func (r *ServerConfigResponse) ValidateTransition(applied int64) error {
-	next := r.Data.ListenerRevision
-	if next < 0 || next > 0 && next < applied {
-		return fmt.Errorf("stale listener revision %d (applied %d)", next, applied)
+// In compatibility mode the body revision is zero. After an explicit
+// rollback the header supplies the revision of that compatibility config.
+type listenerGeneration struct {
+	active   int64
+	rollback int64
+}
+
+func (next listenerGeneration) validateAfter(previous listenerGeneration) error {
+	if next.active < 0 || next.rollback < 0 || next.active > 0 && next.rollback > 0 {
+		return fmt.Errorf("invalid listener generation (active %d, rollback %d)", next.active, next.rollback)
 	}
-	if applied > 0 && next == 0 && r.RollbackRevision <= applied {
-		return fmt.Errorf("listener identity contract lost without a newer confirmed rollback")
+	if next.active > 0 {
+		if next.active < previous.active || next.active <= previous.rollback {
+			return fmt.Errorf("stale listener revision %d (applied %d, rollback %d)", next.active, previous.active, previous.rollback)
+		}
+	} else if next.rollback < previous.rollback || previous.active > 0 && next.rollback <= previous.active {
+		return fmt.Errorf("listener rollback %d does not confirm a current compatibility configuration", next.rollback)
 	}
 	return nil
+}
+
+// ValidateTransition checks a candidate against an active listener revision.
+func (r *ServerConfigResponse) ValidateTransition(applied int64) error {
+	next := listenerGeneration{active: r.Data.ListenerRevision, rollback: r.RollbackRevision}
+	return next.validateAfter(listenerGeneration{active: applied})
 }
 
 func validateListeners(d *Data, capability string) error {

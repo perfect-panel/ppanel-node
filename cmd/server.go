@@ -142,18 +142,25 @@ func serverHandle(_ *cobra.Command, _ []string) {
 }
 
 func reload(config string, nodes **node.Node, xcore **core.XrayCore, logHandle *logx.Handle) (*logx.Handle, error) {
-	// Preserve old reload channel so new core continues to receive signals
-	var oldReloadCh chan struct{}
-	if xcore != nil && *xcore != nil {
-		oldReloadCh = (*xcore).ReloadCh
-	}
-
 	newConf := conf.New()
 	if err := newConf.LoadFromPath(config); err != nil {
 		return logHandle, err
 	}
 	logx.Component("server").Info("新配置加载成功")
-	p := panel.NewServerClient(&newConf.ApiConfig)
+	var oldReloadCh chan struct{}
+	var previousClient *panel.ServerClient
+	oldCore := *xcore
+	if oldCore != nil {
+		oldReloadCh = oldCore.ReloadCh
+		resume := oldCore.PauseConfigPolling()
+		defer func() {
+			if *xcore == oldCore {
+				resume()
+			}
+		}()
+		previousClient = oldCore.Client
+	}
+	p := previousClient.ReloadClient(&newConf.ApiConfig)
 	serverconfig, err := panel.GetServerConfig(context.Background(), p)
 	if err != nil {
 		logx.Component("server").WithError(err).Error("获取服务端配置失败")
@@ -163,9 +170,6 @@ func reload(config string, nodes **node.Node, xcore **core.XrayCore, logHandle *
 		return logHandle, err
 	}
 
-	if err := serverconfig.ValidateTransition((*nodes).ListenerRevision()); err != nil {
-		return logHandle, err
-	}
 	newCore := core.New(newConf, p)
 	// Reattach reload channel
 	newCore.ReloadCh = oldReloadCh
@@ -186,7 +190,6 @@ func reload(config string, nodes **node.Node, xcore **core.XrayCore, logHandle *
 	}
 
 	oldNodes := *nodes
-	oldCore := *xcore
 	newNodes.InheritTraffic(oldNodes)
 	restore := func(cause error) (*logx.Handle, error) {
 		newNodes.Close()

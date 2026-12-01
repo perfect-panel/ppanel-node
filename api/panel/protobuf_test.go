@@ -228,6 +228,18 @@ func TestListenerConfigNegotiationAndRollback(t *testing.T) {
 	if err != nil || got == nil || got.RollbackRevision != 4 || got.Data.ListenerRevision != 0 {
 		t.Fatal("explicit rollback", got, err)
 	}
+	// A replica still serving the retired generation must not undo this rollback.
+	revisionProof.Store("")
+	for _, revision := range []int64{3, 4} {
+		current.Store(revision)
+		if _, err := GetServerConfig(t.Context(), c); err == nil {
+			t.Fatalf("reactivated revision %d after rollback at 4", revision)
+		}
+	}
+	current.Store(5)
+	if cfg, err := GetServerConfig(t.Context(), c); err != nil || cfg == nil || cfg.Data.ListenerRevision != 5 {
+		t.Fatalf("could not activate next revision: %+v, %v", cfg, err)
+	}
 }
 
 func TestTrafficErrorDoesNotLogQuerySecret(t *testing.T) {

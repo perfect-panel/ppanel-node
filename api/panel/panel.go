@@ -33,7 +33,7 @@ type NodeClient struct {
 }
 
 type ServerClient struct {
-	lastRevision     int64
+	generation       listenerGeneration
 	Client           *resty.Client
 	APIHost          string
 	SecretKey        string
@@ -125,6 +125,16 @@ func NewServerClient(c *conf.ServerApiConfig) *ServerClient {
 		SecretKey: c.SecretKey,
 		ServerId:  c.ServerId,
 	}
+}
+
+// ReloadClient authenticates and fetches a full config again. Only the same
+// panel and server can share a listener revision history.
+func (c *ServerClient) ReloadClient(cfg *conf.ServerApiConfig) *ServerClient {
+	next := NewServerClient(cfg)
+	if c != nil && c.ServerId == next.ServerId && strings.TrimRight(c.APIHost, "/") == strings.TrimRight(next.APIHost, "/") {
+		next.generation = c.generation
+	}
+	return next
 }
 
 // IsSupportedProtocol reports whether this node binary can consume and run a

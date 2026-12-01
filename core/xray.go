@@ -179,16 +179,26 @@ func (c *XrayCore) startTasks(serverconfig *panel.ServerConfigResponse) {
 	_ = c.serverConfigMonitorPeriodic.Start(false)
 }
 
+// PauseConfigPolling drains the in-flight probe before a hot reload takes a
+// copy of its revision history. The old data plane continues serving.
+func (c *XrayCore) PauseConfigPolling() (resume func()) {
+	monitor := c.serverConfigMonitorPeriodic
+	if monitor == nil {
+		return func() {}
+	}
+	monitor.Close()
+	return func() { _ = monitor.Start(false) }
+}
+
 func (c *XrayCore) ServerConfigMonitor(ctx context.Context) (err error) {
 	// Compare with the applied generation. A failed candidate must be retried
 	// on the next poll even if its server ETag has not changed.
-	probe := *c.Client
-	newServerConfig, err := panel.GetServerConfig(ctx, &probe)
+	changed, err := c.Client.ConfigChanged(ctx)
 	if err != nil {
 		logx.Component("xray").WithError(err).Error("获取服务端配置失败")
 		return nil
 	}
-	if newServerConfig != nil {
+	if changed {
 		logx.Component("xray").Info("检测到服务端配置变更，已投递重载信号")
 		// Non-blocking signal to avoid goroutine stuck when channel is full or nil
 		if c.ReloadCh != nil {
