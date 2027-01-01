@@ -64,6 +64,7 @@ func Build(serverconfig *panel.ServerConfigResponse, hasIPv6 bool) (*BuildResult
 	}
 
 	//custom dns
+	var customDNSRawDomains []string
 	if dnsConfig != nil {
 		for _, item := range *dnsConfig {
 			var domains []string
@@ -103,6 +104,7 @@ func Build(serverconfig *panel.ServerConfigResponse, hasIPv6 bool) (*BuildResult
 				QueryStrategy: ipStrategy,
 				Domains:       domains,
 			}
+			customDNSRawDomains = append(customDNSRawDomains, item.Domains...)
 			coreDnsConfig.Servers = append(coreDnsConfig.Servers, server)
 		}
 	}
@@ -184,6 +186,34 @@ func Build(serverconfig *panel.ServerConfigResponse, hasIPv6 bool) (*BuildResult
 			coreOutboundConfig = append(coreOutboundConfig, customOutbound)
 		}
 	}
+	// Guard custom DNS unlock domains against QUIC/UDP 443 bypass when sniffing fails.
+	if customDNSDomains := buildRouteDomains(customDNSRawDomains); len(customDNSDomains) > 0 {
+		quicGuardRules := []map[string]interface{}{
+			{
+				"network":     "udp",
+				"port":        "443",
+				"domain":      customDNSDomains,
+				"outboundTag": BlockTag,
+			},
+			{
+				"network":     "udp",
+				"port":        "443",
+				"protocol":    []string{"quic"},
+				"outboundTag": DefaultTag,
+			},
+			{
+				"network":     "udp",
+				"port":        "443",
+				"outboundTag": BlockTag,
+			},
+		}
+		for _, rule := range quicGuardRules {
+			if rawRule, err := json.Marshal(rule); err == nil {
+				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
+			}
+		}
+	}
+
 	//build config
 	DNSConfig, err := coreDnsConfig.Build()
 	if err != nil {
